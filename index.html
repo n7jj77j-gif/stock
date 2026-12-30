@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>فاحص قوة السهم والأوردر بلوك</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f6f8;--card:#fff;--ink:#14212b;--mut:#5d6b76;--line:#d5dee5;--buy:#0b7a55;--sell:#b3362c;--acc:#1f5f8b}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1a22;--card:#172530;--ink:#e8eef2;--mut:#9fb0bc;--line:#2b3d4a;--buy:#3ecf97;--sell:#ff7b6e;--acc:#6cb8e6}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 system-ui,"Segoe UI",Tahoma,sans-serif}
+main{max-width:640px;margin:auto;padding:14px}
+h1{font-size:1.35rem}h2{font-size:1.05rem;margin:0 0 6px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px}
+label{display:block;margin-top:8px;color:var(--mut);font-size:.9rem}
+input,select,button{width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit}
+button{background:var(--acc);color:var(--bg);font-weight:700;margin-top:12px;cursor:pointer}
+.bar{height:12px;background:var(--line);border-radius:6px;overflow:hidden}
+.bar i{display:block;height:100%}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:.85rem}
+td,th{padding:6px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+.buy{color:var(--buy)}.sell{color:var(--sell)}small{color:var(--mut)}
+</style>
+</head>
+<body>
+<main>
+<h1>فاحص قوة السهم والأوردر بلوك</h1>
+<section>
+<label>مفتاح Twelve Data المجاني</label><input id="key" type="password" dir="ltr">
+<label>رمز السهم</label><input id="sym" dir="ltr" placeholder="AAPL">
+<label>السعر أو المنطقة اللي تبي تفحصها (اختياري)</label><input id="price" type="number" step="any" dir="ltr">
+<label>الفريم</label>
+<select id="tf"><option value="1day">يومي</option><option value="1week">أسبوعي</option><option value="4h">4 ساعات</option><option value="1h">ساعة</option><option value="15min">15 دقيقة</option></select>
+<button id="go">حلّل السهم</button>
+<label>أو بدون مفتاح: ارفع ملف CSV للأسعار (يومي أو أي فريم)</label><input id="csv" type="file" accept=".csv">
+<p id="msg" role="status"></p>
+</section>
+<div id="out"></div>
+<small>الأوردر بلوك وقوة الشراء هنا تقديرات من الشموع وحجم التداول، وليست أوامر الشراء الحقيقية في السوق. هذي ليست توصية مالية.</small>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const f=n=>n.toFixed(2);
+try{$('key').value=localStorage.getItem('td_key')||''}catch(e){}
+
+$('go').onclick=async()=>{
+  const key=$('key').value.trim(), sym=$('sym').value.trim().toUpperCase();
+  $('out').innerHTML='';
+  if(!key||!sym){$('msg').textContent='اكتب المفتاح ورمز السهم.';return}
+  try{localStorage.setItem('td_key',key)}catch(e){}
+  $('msg').textContent='جاري جلب البيانات…';
+  try{
+    const u='https://api.twelvedata.com/time_series?symbol='+encodeURIComponent(sym)+'&interval='+$('tf').value+'&outputsize=400&apikey='+encodeURIComponent(key);
+    const j=await (await fetch(u)).json();
+    if(!j.values) throw new Error(j.message||'ما رجعت بيانات');
+    run(j.values.map(v=>({t:v.datetime,o:+v.open,h:+v.high,l:+v.low,c:+v.close,v:+v.volume||0})).reverse(),sym);
+  }catch(e){$('msg').textContent='تعذر جلب البيانات: '+e.message}
+};
+
+$('csv').onchange=async e=>{
+  const file=e.target.files[0]; if(!file)return;
+  $('out').innerHTML='';
+  try{
+    const rows=(await file.text()).trim().split(/\r?\n/).map(r=>(r.match(/("[^"]*"|[^,]*)(,|$)/g)||[]).map(x=>x.replace(/,$/,'').replace(/"/g,'').trim()));
+    const head=rows.shift().map(x=>x.toLowerCase());
+    const col=(...n)=>head.findIndex(h=>n.some(k=>h.startsWith(k)));
+    const ix={t:col('date','time'),o:col('open'),h:col('high'),l:col('low'),c:col('close'),v:col('vol')};
+    if(Object.values(ix).includes(-1)) throw new Error('الملف لازم فيه Date, Open, High, Low, Close, Volume');
+    const num=s=>parseFloat(String(s).replace(/[$,]/g,''));
+    const d=rows.map(r=>({t:r[ix.t],o:num(r[ix.o]),h:num(r[ix.h]),l:num(r[ix.l]),c:num(r[ix.c]),v:num(r[ix.v])||0}))
+      .filter(x=>[x.o,x.h,x.l,x.c].every(isFinite)).sort((a,b)=>new Date(a.t)-new Date(b.t));
+    run(d,$('sym').value.trim().toUpperCase()||file.name);
+  }catch(err){$('msg').textContent=err.message}
+};
+
+const avg=a=>a.reduce((s,x)=>s+x,0)/a.length;
+const loc=x=>x.h>x.l?(x.c-x.l)/(x.h-x.l):0.5;
+function pressure(a){const v=a.reduce((s,x)=>s+x.v,0);return v?100*a.reduce((s,x)=>s+x.v*loc(x),0)/v:50}
+
+function findZones(d){
+  const z=[];
+  for(let i=20;i<d.length-3;i++){
+    const b=d[i], prev=d.slice(i-20,i);
+    const atr=avg(prev.slice(-14).map((x,k)=>{const p=d[i-15+k].c;return Math.max(x.h-x.l,Math.abs(x.h-p),Math.abs(x.l-p))}));
+    const av=avg(prev.map(x=>x.v));
+    for(const dir of [1,-1]){
+      if(dir*(b.c-b.o)>=0)continue;
+      const edge=dir>0?b.h:b.l;
+      const nx=d.slice(i+1,i+4);
+      const move=Math.max(...nx.map(x=>dir*(x.c-edge)));
+      if(!(move>atr))continue;
+      const end=i+3;
+      let broken=false,touch=0,inside=false;
+      for(let k=end+1;k<d.length;k++){
+        const x=d[k];
+        if(dir>0?x.c<b.l:x.c>b.h){broken=true;break}
+        const hit=x.l<=b.h&&x.h>=b.l;
+        if(hit&&!inside)touch++;
+        inside=hit;
+      }
+      if(broken)continue;
+      const vr=av?Math.max(...nx.map(x=>x.v))/av:0;
+      const gap=[i+1,i+2].some(k=>dir>0?d[k+1].l>d[k-1].h:d[k+1].h<d[k-1].l);
+      const ref=prev.slice(-10).map(x=>dir>0?x.h:x.l);
+      const bos=nx.some(x=>dir>0?x.c>Math.max(...ref):x.c<Math.min(...ref));
+      const score=Math.round(Math.min(30,move/atr*10)+Math.min(30,vr*15)+(gap?15:0)+(touch===0?15:touch===1?8:0)+(bos?10:0));
+      z.push({dir,lo:b.l,hi:b.h,t:b.t,score,vr,gap,bos,touch});
+    }
+  }
+  return z.sort((a,b)=>b.score-a.score);
+}
+
+const bar=(p,good)=>`<div class="bar"><i style="width:${p}%;background:var(--${good?'buy':'sell'})"></i></div>`;
+const kind=z=>z.dir>0?'<span class="buy">طلب (شراء)</span>':'<span class="sell">عرض (بيع)</span>';
+const word=s=>s>=70?'قوية':s>=45?'متوسطة':'ضعيفة';
+
+function run(d,sym){
+  if(d.length<40){$('msg').textContent='البيانات قليلة، أحتاج 40 شمعة على الأقل.';return}
+  const last=d[d.length-1], zones=findZones(d), bp=pressure(d.slice(-20));
+  $('msg').textContent=`تم تحليل ${d.length} شمعة. آخر شمعة: ${last.t}`;
+  const box=(title,body)=>{const s=document.createElement('section');const h=document.createElement('h2');h.textContent=title;s.append(h);s.insertAdjacentHTML('beforeend',body);$('out').append(s)};
+
+  box(`${sym}: ${f(last.c)}`,`<p>ضغط الشراء التقديري آخر 20 شمعة: <b>${Math.round(bp)}%</b></p>${bar(bp,bp>=50)}`);
+
+  const p=parseFloat($('price').value)||last.c;
+  const dist=z=>p<z.lo?z.lo-p:p>z.hi?p-z.hi:0;
+  const z=[...zones].sort((a,b)=>dist(a)-dist(b)||b.score-a.score)[0];
+  if(z){
+    const weaker=zones.length>1?Math.round(100*zones.filter(x=>x.score<z.score).length/(zones.length-1)):100;
+    box(`فحص السعر ${f(p)}`,`<p>${dist(z)?'السعر <b>خارج</b> أي منطقة. أقرب منطقة:':'السعر <b>داخل</b> منطقة:'} ${kind(z)} من ${f(z.lo)} إلى ${f(z.hi)}</p>
+    <p>القوة <b>${z.score}/100</b> (${word(z.score)})، أقوى من ${weaker}% من باقي المناطق.</p>${bar(z.score,z.dir>0)}
+    <p>حجم الاندفاع ${f(z.vr)}× المتوسط. فجوة سعرية: ${z.gap?'نعم':'لا'}. كسر هيكل: ${z.bos?'نعم':'لا'}. مرات اللمس: ${z.touch}.</p>`);
+  }else box('المناطق','<p>ما لقيت أوردر بلوك صالح في هذا الفريم. جرّب فريم ثاني.</p>');
+
+  let brk=-1;
+  for(let i=d.length-1;i>=Math.max(21,d.length-10);i--){
+    const top=Math.max(...d.slice(i-20,i).map(x=>x.h));
+    if(d[i].c>top&&d[i-1].c<=Math.max(...d.slice(i-21,i-1).map(x=>x.h))){brk=i;break}
+  }
+  if(brk<0){
+    const top=Math.max(...d.slice(-21,-1).map(x=>x.h));
+    box('اختراق القمة',`<p>ما فيه اختراق جديد في آخر 10 شموع. قمة آخر 20 شمعة: <b>${f(top)}</b>. راقب إغلاق فوقها بحجم 1.5× المتوسط أو أكثر.</p>`);
+  }else{
+    const x=d[brk], top=Math.max(...d.slice(brk-20,brk).map(a=>a.h)), av=avg(d.slice(brk-20,brk).map(a=>a.v));
+    const vr=av?x.v/av:0, hold=last.c>top;
+    const s=Math.round(Math.min(50,vr*25)+loc(x)*30+(hold?20:0));
+    box('اختراق القمة',`<p>اختراق ${f(top)} بتاريخ ${x.t}. قوة الشراء <b>${s}/100</b> (${word(s)})</p>${bar(s,s>=45)}
+    <p>الحجم ${f(vr)}× المتوسط. الإغلاق عند ${Math.round(loc(x)*100)}% من مدى الشمعة. ${hold?'السعر ثابت فوق القمة.':'<span class="sell">السعر رجع تحت القمة، احتمال اختراق كاذب.</span>'}</p>`);
+  }
+
+  if(zones.length)box('مقارنة أقوى المناطق',`<div class="scroll"><table><tr><th>النوع</th><th>المنطقة</th><th>القوة</th><th>التاريخ</th></tr>${zones.slice(0,8).map(a=>`<tr><td>${kind(a)}</td><td dir="ltr">${f(a.lo)} – ${f(a.hi)}</td><td>${a.score}</td><td dir="ltr">${a.t}</td></tr>`).join('')}</table></div>`);
+}
+</script>
+</body>
+</html>
